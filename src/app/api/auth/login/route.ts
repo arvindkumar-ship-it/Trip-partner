@@ -8,15 +8,15 @@ export const POST = publicRoute(async (request) => {
   if (!email || !password) throw new ApiError(422, 'Please enter your email and password.');
 
   const ip = await clientIp();
-  const minutes = loginLockedFor(email, ip);
+  const minutes = await loginLockedFor(email, ip);
   if (minutes > 0) throw new ApiError(429, `Too many wrong passwords. For safety, sign-in is paused for ${minutes} minute${minutes === 1 ? '' : 's'}.`);
 
-  const user = checkCredentials(email, password);
+  const user = await checkCredentials(email, password);
   if (!user) {
-    recordLoginFailure(email, ip);
+    await recordLoginFailure(email, ip);
     throw new ApiError(401, 'That email and password do not match. Please check both and try again.');
   }
-  clearLoginFailures(email);
+  await clearLoginFailures(email);
   await createSession(user.id);
   return { ok: true };
 });

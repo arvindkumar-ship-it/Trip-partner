@@ -5,6 +5,6 @@ import { todayIso } from '@/lib/dates';
 
 export const metadata: Metadata = { title: 'Add an offer' };
 
-export default function NewOfferPage() {
-  return <OfferEditor offer={null} tours={tourOptions()} today={todayIso()} />;
+export default async function NewOfferPage() {
+  return <OfferEditor offer={null} tours={await tourOptions()} today={todayIso()} />;
 }

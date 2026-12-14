@@ -7,9 +7,9 @@ import { siteSettings } from '@/lib/content';
 export const dynamic = 'force-dynamic';
 
 export async function generateMetadata(): Promise<Metadata> {
-  return { title: { default: 'Control panel', template: `%s · ${siteSettings().company_name} control panel` }, robots: { index: false, follow: false } };
+  return { title: { default: 'Control panel', template: `%s · ${(await siteSettings()).company_name} control panel` }, robots: { index: false, follow: false } };
 }
 
-export default function AdminRootLayout({ children }: { children: ReactNode }) {
+export default async function AdminRootLayout({ children }: { children: ReactNode }) {
   return children;
 }

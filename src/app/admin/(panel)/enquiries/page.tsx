@@ -4,6 +4,6 @@ import { adminEnquiries, siteSettings } from '@/lib/content';
 
 export const metadata: Metadata = { title: 'Enquiries' };
 
-export default function AdminEnquiriesPage() {
-  return <EnquiriesList enquiries={adminEnquiries()} companyName={siteSettings().company_name} />;
+export default async function AdminEnquiriesPage() {
+  return <EnquiriesList enquiries={await adminEnquiries()} companyName={(await siteSettings()).company_name} />;
 }

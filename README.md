@@ -5,13 +5,13 @@ A public website (home, tours, offers, contact) and a control panel where the te
 ## Stack
 
 - **Next.js 15 (App Router) + TypeScript**: one app for the website, the control panel and the API. Public pages are rendered on the server on every request, so they are SEO-friendly and always current.
-- **SQLite (Node's built-in `node:sqlite`)**: one database file, no separate database server and no native package to compile, so `npm install` works the same on Windows, macOS and Linux. Node prints a one-line "SQLite is an experimental feature" notice at start; it is harmless. The schema is in `src/lib/db.ts`, and moving to Postgres later only touches `src/lib/content.ts`.
+- **SQLite through libSQL**: Turso in production, a plain SQLite file on a laptop. Same tables and queries in both. The schema is in `src/lib/db.ts`, and moving to Postgres later only touches `src/lib/content.ts`.
 - **Photos**: phones shrink photos to at most 2400 px before uploading (fast on mobile data). The server checks each file is a real image, applies the camera's rotation and saves three WebP sizes (480, 960 and 1600 px). The website serves the right size for each screen.
 - **Sign-in**: email and password (scrypt hashes), an httpOnly session cookie, 30-day sessions, and a pause on sign-in after 5 wrong passwords.
 
 ## Run it locally
 
-Needs Node.js 22.13 or newer (22 LTS or 24 LTS).
+Needs Node.js 20 or newer.
 
 ```bash
 npm install
@@ -45,21 +45,27 @@ If `ADMIN_PASSWORD` is empty, a password is generated, printed in the terminal o
 
 Safety nets: unsaved-changes warning before leaving an editor, confirmation before anything is deleted, Undo after deleting, 30-day "Recently deleted" lists, and plain-language messages that say what went wrong and whether anything was saved.
 
-## Deploying
+## Deploying (Vercel + Turso + Vercel Blob)
 
-The app is one Node process plus one folder of data (`DATA_DIR`) holding `site.db` and `uploads/`. **That folder must be on a persistent disk**, or the database and photos are lost when the server restarts.
+The site runs on Vercel with no server to keep awake: pages open straight away, with no "waking up" screen.
 
-```bash
-npm ci
-npm run build
-npm start            # listens on port 3000; set PORT to change it
-```
+| Piece | Service | Environment variables |
+| --- | --- | --- |
+| Website and control panel | Vercel (Next.js) | — |
+| Database | Turso (SQLite-compatible, does not sleep) | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` |
+| Photos | Vercel Blob | `BLOB_READ_WRITE_TOKEN` (added by Vercel when the store is connected) |
+| Owner account (first start only) | — | `ADMIN_EMAIL`, `ADMIN_PASSWORD` |
+| Sample content | — | `SEED_SAMPLE_CONTENT` (`0` for an empty site) |
 
-Works on a VPS or EC2 (behind Nginx or Caddy for HTTPS), Railway (attach a volume and point `DATA_DIR` at it) or Render (paid plan with a persistent disk). Free tiers that wipe the disk on restart are not suitable.
+On first start the app creates all tables, the Owner account and (unless switched off) the sample content. Later updates apply their database changes automatically.
 
-Environment variables are listed in `.env.example`. In production, serve the site over HTTPS: the sign-in cookie is marked `Secure`. To test a production build on plain HTTP (for example on a LAN), set `ALLOW_HTTP_COOKIES=1`.
+`vercel.json` runs the functions in Mumbai (`bom1`); create the Turso database in the Mumbai region (`aws-ap-south-1`) as well, so pages load fast.
 
-**Backups**: copy `DATA_DIR` daily (for example with a cron job to S3). For a live copy of the database, use `sqlite3 data/site.db ".backup backup.db"`.
+Password reset links appear in Vercel > Project > Logs, on a line starting with `[password reset]`.
+
+Without these variables (on a laptop), the site uses `DATA_DIR/site.db` and `DATA_DIR/uploads` instead, so local development needs no accounts. It can also run on any server with a persistent disk: `npm ci && npm run build && npm start`.
+
+Vercel's free Hobby plan is for non-commercial use. For the client's live, commercial site, use a Vercel Pro plan.
 
 ## Project layout
 

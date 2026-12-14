@@ -8,7 +8,7 @@ import { publicOffers, siteSettings } from '@/lib/content';
 export const dynamic = 'force-dynamic';
 
 export async function generateMetadata(): Promise<Metadata> {
-  const settings = siteSettings();
+  const settings = await siteSettings();
   return {
     title: { default: `${settings.company_name}: ${settings.tagline}`, template: `%s · ${settings.company_name}` },
     description: settings.tagline,
@@ -16,9 +16,9 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-export default function SiteLayout({ children }: { children: ReactNode }) {
-  const settings = siteSettings();
-  const offerCount = publicOffers().length;
+export default async function SiteLayout({ children }: { children: ReactNode }) {
+  const settings = await siteSettings();
+  const offerCount = (await publicOffers()).length;
   return (
     <>
       <a href="#main" className="skip-link">

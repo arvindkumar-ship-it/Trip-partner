@@ -4,8 +4,8 @@ import { formatPrice, plural, tourPath } from '@/lib/format';
 import { Icon } from '../Icon';
 
 /** The body of every "page not found": a clear way back, plus the tours people most likely wanted. */
-export function NotFoundContent() {
-  const tours = publicTours().slice(0, 4);
+export async function NotFoundContent() {
+  const tours = (await publicTours()).slice(0, 4);
   return (
     <div className="page">
       <section className="lost" aria-labelledby="lost-title">

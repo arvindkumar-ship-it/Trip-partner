@@ -7,8 +7,8 @@ import { phoneDigits, whatsappLink } from '@/lib/format';
 export const metadata: Metadata = { title: 'Plan a trip', description: 'Send us an enquiry, call or WhatsApp. We reply to every message.' };
 
 export default async function ContactPage({ searchParams }: { searchParams: Promise<{ tour?: string }> }) {
-  const settings = siteSettings();
-  const tours = publicTours().map((tour) => ({ id: tour.id, title: tour.title }));
+  const settings = await siteSettings();
+  const tours = (await publicTours()).map((tour) => ({ id: tour.id, title: tour.title }));
   const requested = Number((await searchParams).tour);
   const defaultTourId = tours.some((tour) => tour.id === requested) ? requested : undefined;
 

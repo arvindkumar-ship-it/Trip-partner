@@ -5,7 +5,7 @@ import { todayIso } from '@/lib/dates';
 
 export const metadata: Metadata = { title: 'Tours' };
 
-export default function AdminToursPage() {
-  const { tours, deleted } = adminTours();
+export default async function AdminToursPage() {
+  const { tours, deleted } = await adminTours();
   return <ToursAdminList tours={tours} deleted={deleted} today={todayIso()} />;
 }

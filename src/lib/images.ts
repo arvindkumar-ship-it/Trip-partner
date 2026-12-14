@@ -1,10 +1,9 @@
 import 'server-only';
 import { randomBytes } from 'node:crypto';
-import { unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import sharp from 'sharp';
 import { ApiError } from './api';
-import { db, UPLOAD_DIR } from './db';
+import { db } from './db';
+import { removeFiles, saveFile } from './storage';
 import { MAX_UPLOAD_MB, PHOTO_WIDTHS, type Photo } from './types';
 
 sharp.cache(false);
@@ -37,20 +36,26 @@ export async function storeUpload(file: File): Promise<Photo> {
   if (width < 400 || height < 300) throw new ApiError(422, `This photo is very small (${width} × ${height} px) and would look blurry. Please use a photo at least 800 px wide.`);
 
   const id = randomBytes(9).toString('base64url').replace(/[-_]/g, 'x');
+  let base = '';
   try {
-    for (const target of PHOTO_WIDTHS) {
-      const output = await image.clone().resize({ width: target, withoutEnlargement: true }).webp({ quality: target >= 1600 ? 80 : 76, effort: 4 }).toBuffer();
-      await writeFile(join(UPLOAD_DIR, `${id}-${target}.webp`), output);
-    }
+    const sizes = await Promise.all(
+      PHOTO_WIDTHS.map(async (target) => ({
+        target,
+        data: await image.clone().resize({ width: target, withoutEnlargement: true }).webp({ quality: target >= 1600 ? 80 : 76, effort: 4 }).toBuffer(),
+      })),
+    );
+    const urls = await Promise.all(sizes.map(({ target, data }) => saveFile(`${id}-${target}.webp`, data)));
+    // With cloud storage, every size shares one address prefix: ".../photos/<id>".
+    base = urls[0] ? urls[0].replace(/-\d+\.webp$/, '') : '';
   } catch (error) {
-    await deletePhotoFiles([id]);
+    await deletePhotoFiles([{ id, base }]);
     console.error(error);
-    throw unreadable(file);
+    throw new ApiError(500, 'The photo could not be saved just now. Please press Retry in a moment.');
   }
 
-  db().prepare('INSERT INTO photos (id, tour_id, width, height) VALUES (?, NULL, ?, ?)').run(id, width, height);
-  void cleanOrphans();
-  return { id, width, height, alt: '' };
+  await db().prepare('INSERT INTO photos (id, tour_id, width, height, base) VALUES (?, NULL, ?, ?, ?)').run(id, width, height, base);
+  await cleanOrphans().catch((error) => console.error(error));
+  return { id, width, height, alt: '', base };
 }
 
 function unreadable(file: File) {
@@ -63,15 +68,14 @@ function unreadable(file: File) {
   );
 }
 
-export async function deletePhotoFiles(ids: string[]) {
-  await Promise.all(ids.flatMap((id) => PHOTO_WIDTHS.map((w) => unlink(join(UPLOAD_DIR, `${id}-${w}.webp`)).catch(() => undefined))));
+export async function deletePhotoFiles(photos: { id: string; base: string }[]) {
+  await removeFiles(photos.flatMap(({ id, base }) => PHOTO_WIDTHS.map((w) => ({ name: `${id}-${w}.webp`, url: base ? `${base}-${w}.webp` : '' }))));
 }
 
 /** Photos uploaded but never saved to a tour (the form was abandoned) are removed after a day. */
 async function cleanOrphans() {
-  const rows = db().prepare("SELECT id FROM photos WHERE tour_id IS NULL AND created_at < datetime('now', '-1 day')").all() as { id: string }[];
+  const rows = await db().prepare("SELECT id, base FROM photos WHERE tour_id IS NULL AND created_at < datetime('now', '-1 day')").all<{ id: string; base: string }>();
   if (!rows.length) return;
-  const ids = rows.map((row) => row.id);
-  db().prepare(`DELETE FROM photos WHERE id IN (${ids.map(() => '?').join(',')})`).run(...ids);
-  await deletePhotoFiles(ids);
+  await db().prepare(`DELETE FROM photos WHERE id IN (${rows.map(() => '?').join(',')})`).run(...rows.map((row) => row.id));
+  await deletePhotoFiles(rows);
 }

@@ -10,7 +10,7 @@ export const metadata: Metadata = { title: 'Sign in' };
 
 export default async function LoginPage() {
   if (await currentUser()) redirect('/admin/tours');
-  const settings = siteSettings();
+  const settings = await siteSettings();
   return (
     <main className="login">
       <div className="login__card">

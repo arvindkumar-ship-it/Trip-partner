@@ -7,9 +7,9 @@ import { offerByTour } from '@/lib/offer-tags';
 
 export const metadata: Metadata = { title: 'All tours', description: 'Every tour we run, with prices, dates and photos.' };
 
-export default function ToursPage() {
-  const tours = publicTours();
-  const tags = Object.fromEntries(offerByTour(publicOffers()));
+export default async function ToursPage() {
+  const tours = await publicTours();
+  const tags = Object.fromEntries(offerByTour(await publicOffers()));
   return (
     <div className="page">
       <header className="page-head">

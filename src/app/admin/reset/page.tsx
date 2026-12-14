@@ -9,8 +9,8 @@ export const metadata: Metadata = { title: 'Set a new password' };
 
 export default async function ResetPage({ searchParams }: { searchParams: Promise<{ token?: string }> }) {
   const token = (await searchParams).token ?? '';
-  const email = resetLinkEmail(token);
-  const settings = siteSettings();
+  const email = await resetLinkEmail(token);
+  const settings = await siteSettings();
   return (
     <main className="login">
       <div className="login__card">

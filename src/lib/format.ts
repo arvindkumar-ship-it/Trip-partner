@@ -31,15 +31,17 @@ export function idFromSlug(slug: string): number | null {
 
 const widthsFor = (photo: Photo) => PHOTO_WIDTHS.map((target) => ({ target, actual: Math.min(target, photo.width) }));
 
+const photoPrefix = (photo: Photo) => photo.base || `/media/${photo.id}`;
+
 export function photoUrl(photo: Photo, width: (typeof PHOTO_WIDTHS)[number] = 960) {
-  return `/media/${photo.id}-${width}.webp`;
+  return `${photoPrefix(photo)}-${width}.webp`;
 }
 
 export function photoSrcSet(photo: Photo) {
   const seen = new Set<number>();
   return widthsFor(photo)
     .filter(({ actual }) => (seen.has(actual) ? false : (seen.add(actual), true)))
-    .map(({ target, actual }) => `/media/${photo.id}-${target}.webp ${actual}w`)
+    .map(({ target, actual }) => `${photoPrefix(photo)}-${target}.webp ${actual}w`)
     .join(', ');
 }
 

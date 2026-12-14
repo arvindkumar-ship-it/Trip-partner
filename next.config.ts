@@ -10,7 +10,7 @@ const securityHeaders = [
 const config: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
-  serverExternalPackages: ['sharp'],
+  serverExternalPackages: ['sharp', '@libsql/client', 'libsql'],
   async headers() {
     return [
       { source: '/:path*', headers: securityHeaders },

@@ -10,29 +10,30 @@ import { DEFAULT_SETTINGS } from './settings-defaults';
  * sample tours and offers so the site is not empty during a review. The team can
  * edit or delete every sample item from the control panel.
  */
-export function seedIfEmpty(db: Database) {
-  const hasUser = db.prepare('SELECT 1 FROM users LIMIT 1').get();
-  if (!hasUser) createOwner(db);
+export async function seedIfEmpty(db: Database) {
+  const hasUser = await db.prepare('SELECT 1 FROM users LIMIT 1').get();
+  if (!hasUser) await createOwner(db);
 
-  const hasSettings = db.prepare('SELECT 1 FROM settings LIMIT 1').get();
+  const hasSettings = await db.prepare('SELECT 1 FROM settings LIMIT 1').get();
   if (!hasSettings) {
-    const insert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
-    db.transaction(() => {
-      for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) insert.run(key, value);
-    })();
+    await db.transaction(async (tx) => {
+      for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) await tx.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(key, value);
+    });
   }
 
-  const hasTours = db.prepare('SELECT 1 FROM tours LIMIT 1').get();
-  const hasOffers = db.prepare('SELECT 1 FROM offers LIMIT 1').get();
-  if (!hasTours && !hasOffers && process.env.SEED_SAMPLE_CONTENT !== '0') seedSamples(db);
+  const hasTours = await db.prepare('SELECT 1 FROM tours LIMIT 1').get();
+  const hasOffers = await db.prepare('SELECT 1 FROM offers LIMIT 1').get();
+  if (!hasTours && !hasOffers && process.env.SEED_SAMPLE_CONTENT !== '0') await seedSamples(db);
 }
 
-function createOwner(db: Database) {
+async function createOwner(db: Database) {
   const email = (process.env.ADMIN_EMAIL || 'owner@example.com').trim().toLowerCase();
   let password = process.env.ADMIN_PASSWORD || '';
   const generated = password.length < 8;
   if (generated) password = generatePassword();
-  db.prepare("INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, 'owner')").run(email, 'Owner', hashPassword(password));
+  // INSERT OR IGNORE: if two servers start at the same moment, only one owner is created.
+  const { changes } = await db.prepare("INSERT OR IGNORE INTO users (email, name, password_hash, role) VALUES (?, ?, ?, 'owner')").run(email, 'Owner', hashPassword(password));
+  if (!changes) return;
   if (generated) {
     const dataDir = process.env.DATA_DIR || './data';
     const note = `Control panel login\nEmail: ${email}\nPassword: ${password}\n\nChange this password from Settings after signing in, then delete this file.\n`;
@@ -45,7 +46,7 @@ function createOwner(db: Database) {
   }
 }
 
-function seedSamples(db: Database) {
+async function seedSamples(db: Database) {
   const today = todayIso();
   const nextMonthStart = (months: number, day: number) => {
     const [y, m] = today.split('-').map(Number) as [number, number];
@@ -100,22 +101,21 @@ function seedSamples(db: Database) {
     },
   ];
 
-  const insertTour = db.prepare(
-    'INSERT INTO tours (title, destination, duration_days, price, summary, description, is_published, is_featured) VALUES (?, ?, ?, ?, ?, ?, 1, ?)',
-  );
-  const insertDate = db.prepare('INSERT INTO tour_dates (tour_id, start_date) VALUES (?, ?)');
-  const insertOffer = db.prepare(
-    'INSERT INTO offers (title, highlight, details, terms, valid_from, valid_until, tour_id, is_published) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
-  );
+  const TOUR_SQL =
+    'INSERT INTO tours (title, destination, duration_days, price, summary, description, is_published, is_featured) VALUES (?, ?, ?, ?, ?, ?, 1, ?)';
+  const DATE_SQL = 'INSERT INTO tour_dates (tour_id, start_date) VALUES (?, ?)';
+  const OFFER_SQL = 'INSERT INTO offers (title, highlight, details, terms, valid_from, valid_until, tour_id, is_published) VALUES (?, ?, ?, ?, ?, ?, ?, 1)';
 
-  db.transaction(() => {
+  await db.transaction(async (tx) => {
+    // Another server may have filled the samples a moment ago.
+    if (await tx.prepare('SELECT 1 FROM tours LIMIT 1').get()) return;
     const ids: number[] = [];
     for (const tour of tours) {
-      const { lastInsertRowid } = insertTour.run(tour.title, tour.destination, tour.days, tour.price, tour.summary, tour.description, tour.featured);
+      const { lastInsertRowid } = await tx.prepare(TOUR_SQL).run(tour.title, tour.destination, tour.days, tour.price, tour.summary, tour.description, tour.featured);
       ids.push(Number(lastInsertRowid));
-      for (const date of tour.dates) insertDate.run(lastInsertRowid, date);
+      for (const date of tour.dates) await tx.prepare(DATE_SQL).run(lastInsertRowid, date);
     }
-    insertOffer.run(
+    await tx.prepare(OFFER_SQL).run(
       'Early-bird price for Spiti',
       '₹3,000 off',
       'Book any Spiti Valley departure before the offer ends and pay ₹3,000 less per person.',
@@ -124,7 +124,7 @@ function seedSamples(db: Database) {
       addDays(today, 45),
       ids[1] ?? null,
     );
-    insertOffer.run(
+    await tx.prepare(OFFER_SQL).run(
       'Travel as a group of six',
       '10% off',
       'Groups of six or more travelling together get 10% off the tour price on any of our trips.',
@@ -133,7 +133,7 @@ function seedSamples(db: Database) {
       addDays(today, 90),
       null,
     );
-    insertOffer.run(
+    await tx.prepare(OFFER_SQL).run(
       'Festive weekend in Kerala',
       '₹2,000 off',
       'A festive-season discount on the Kerala Backwaters & Munnar trip.',
@@ -142,5 +142,5 @@ function seedSamples(db: Database) {
       addDays(today, -5),
       ids[2] ?? null,
     );
-  })();
+  });
 }

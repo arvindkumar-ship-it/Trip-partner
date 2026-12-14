@@ -17,11 +17,11 @@ type Props = { params: Promise<{ slug: string }> };
 async function load(slug: string) {
   const id = idFromSlug(slug);
   if (!id) return { tour: null, preview: false };
-  const tour = publicTour(id);
+  const tour = await publicTour(id);
   if (tour) return { tour, preview: false };
   // Signed-in team members can preview a hidden tour before it goes live.
   if (await currentUser()) {
-    const hidden = adminTour(id);
+    const hidden = await adminTour(id);
     if (hidden) return { tour: hidden, preview: true };
   }
   return { tour: null, preview: false };
@@ -46,13 +46,13 @@ export default async function TourPage({ params }: Props) {
   if (tour.slug !== slug) permanentRedirect(tourPath(tour.slug));
 
   const today = todayIso();
-  const settings = siteSettings();
+  const settings = await siteSettings();
   const upcoming = tour.dates.filter((date) => date >= today);
-  const offers = publicOffers().filter((offer) => offer.tourId === tour.id || offer.tourId === null);
-  const others = publicTours()
+  const offers = (await publicOffers()).filter((offer) => offer.tourId === tour.id || offer.tourId === null);
+  const others = (await publicTours())
     .filter((other) => other.id !== tour.id)
     .slice(0, 3);
-  const otherTags = offerByTour(publicOffers());
+  const otherTags = offerByTour(await publicOffers());
   const paragraphs = tour.description.split(/\n{2,}/);
   const firstShown = 6;
 

@@ -1,17 +1,21 @@
 import 'server-only';
-import { Database } from './sqlite';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { seedIfEmpty } from './seed';
+import { Database } from './sqlite';
 
 /**
- * One SQLite file holds everything: tours, photos (metadata only; files live in
- * DATA_DIR/uploads), offers, enquiries, accounts and site settings. WAL mode lets
- * the public site read while the team saves.
+ * Where the data lives:
+ * - TURSO_DATABASE_URL set (production on Vercel): a Turso database over HTTPS.
+ * - Otherwise (a laptop or a server with a disk): the SQLite file DATA_DIR/site.db.
+ *
+ * Photos live in Vercel Blob when BLOB_READ_WRITE_TOKEN is set, otherwise in
+ * DATA_DIR/uploads. See storage.ts.
  */
 
 export const DATA_DIR = resolve(process.env.DATA_DIR || './data');
 export const UPLOAD_DIR = join(DATA_DIR, 'uploads');
+export const USES_TURSO = !!process.env.TURSO_DATABASE_URL;
 
 const MIGRATIONS: string[] = [
   `
@@ -103,21 +107,73 @@ const MIGRATIONS: string[] = [
     used_at TEXT
   );
   `,
+  // 3: photos can live in cloud storage; sign-in and form limits are kept in
+  // the database so they hold across serverless instances.
+  `
+  ALTER TABLE photos ADD COLUMN base TEXT NOT NULL DEFAULT '';
+  CREATE TABLE rate_events (
+    key TEXT NOT NULL,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX rate_events_key ON rate_events(key, at);
+  `,
 ];
 
-function open() {
-  mkdirSync(UPLOAD_DIR, { recursive: true });
-  const db = new Database(join(DATA_DIR, 'site.db'));
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
-  const version = Number(db.pragma('user_version'));
-  for (let i = version; i < MIGRATIONS.length; i++) {
-    db.transaction(() => {
-      db.exec(MIGRATIONS[i]!);
-      db.exec(`PRAGMA user_version = ${i + 1}`);
-    })();
+async function migrate(raw: ReturnType<typeof Database.open>) {
+  if (!USES_TURSO) {
+    await raw.execute('PRAGMA journal_mode = WAL').catch(() => undefined);
+    await raw.execute('PRAGMA busy_timeout = 5000').catch(() => undefined);
   }
-  seedIfEmpty(db);
-  return db;
+  await raw.execute('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)');
+  const existing = await raw.execute('SELECT version FROM schema_version');
+  if (existing.rows.length === 0) {
+    // Databases made before this table existed kept their version in PRAGMA user_version.
+    let legacy = 0;
+    try {
+      legacy = Number((await raw.execute('PRAGMA user_version')).rows[0]?.[0] ?? 0);
+    } catch {
+      legacy = 0;
+    }
+    await raw.execute({ sql: 'INSERT INTO schema_version (version) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM schema_version)', args: [legacy] });
+  }
+  for (let i = 0; i < MIGRATIONS.length; i++) {
+    const tx = await raw.transaction('write');
+    try {
+      // Re-read inside the transaction: two servers starting at once run each step only once.
+      const current = Number((await tx.execute('SELECT version FROM schema_version')).rows[0]?.[0] ?? 0);
+      if (current > i) {
+        await tx.rollback();
+        continue;
+      }
+      await tx.executeMultiple(MIGRATIONS[i]!);
+      await tx.execute({ sql: 'UPDATE schema_version SET version = ?', args: [i + 1] });
+      await tx.commit();
+    } catch (error) {
+      await tx.rollback().catch(() => undefined);
+      throw error;
+    } finally {
+      tx.close();
+    }
+  }
+}
+
+function open(): Database {
+  let raw;
+  if (USES_TURSO) {
+    raw = Database.open(process.env.TURSO_DATABASE_URL!, process.env.TURSO_AUTH_TOKEN);
+  } else {
+    mkdirSync(UPLOAD_DIR, { recursive: true });
+    raw = Database.open(`file:${join(DATA_DIR, 'site.db')}`);
+  }
+  const setup = (async () => {
+    await migrate(raw);
+    await seedIfEmpty(new Database(raw));
+  })();
+  // If setup fails (for example the database is unreachable), try again on the next request.
+  setup.catch(() => {
+    globalForDb.__siteDb = undefined;
+  });
+  return new Database(raw, setup);
 }
 
 const globalForDb = globalThis as unknown as { __siteDb?: Database };

@@ -10,7 +10,7 @@ export default async function PanelLayout({ children }: { children: ReactNode })
   const user = await currentUser();
   if (!user) redirect('/admin/login');
   return (
-    <AdminShell companyName={siteSettings().company_name} userName={user.name} newEnquiries={newEnquiryCount()}>
+    <AdminShell companyName={(await siteSettings()).company_name} userName={user.name} newEnquiries={await newEnquiryCount()}>
       {children}
     </AdminShell>
   );

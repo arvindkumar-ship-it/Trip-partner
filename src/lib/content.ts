@@ -29,12 +29,12 @@ type TourRow = {
   deleted_at: string | null;
 };
 
-function photosFor(ids: number[]): Map<number, Photo[]> {
+async function photosFor(ids: number[]): Promise<Map<number, Photo[]>> {
   const map = new Map<number, Photo[]>();
   if (ids.length === 0) return map;
-  const rows = db()
-    .prepare(`SELECT id, tour_id, width, height, alt FROM photos WHERE tour_id IN (${ids.map(() => '?').join(',')}) ORDER BY position, created_at`)
-    .all(...ids) as (Photo & { tour_id: number })[];
+  const rows = await db()
+    .prepare(`SELECT id, tour_id, width, height, alt, base FROM photos WHERE tour_id IN (${ids.map(() => '?').join(',')}) ORDER BY position, created_at`)
+    .all<Photo & { tour_id: number }>(...ids);
   for (const { tour_id, ...photo } of rows) {
     const list = map.get(tour_id) ?? [];
     list.push(photo);
@@ -43,12 +43,12 @@ function photosFor(ids: number[]): Map<number, Photo[]> {
   return map;
 }
 
-function datesFor(ids: number[]): Map<number, string[]> {
+async function datesFor(ids: number[]): Promise<Map<number, string[]>> {
   const map = new Map<number, string[]>();
   if (ids.length === 0) return map;
-  const rows = db()
+  const rows = await db()
     .prepare(`SELECT tour_id, start_date FROM tour_dates WHERE tour_id IN (${ids.map(() => '?').join(',')}) ORDER BY start_date`)
-    .all(...ids) as { tour_id: number; start_date: string }[];
+    .all<{ tour_id: number; start_date: string }>(...ids);
   for (const row of rows) {
     const list = map.get(row.tour_id) ?? [];
     list.push(row.start_date);
@@ -57,10 +57,9 @@ function datesFor(ids: number[]): Map<number, string[]> {
   return map;
 }
 
-function hydrate(rows: TourRow[]): Tour[] {
+async function hydrate(rows: TourRow[]): Promise<Tour[]> {
   const ids = rows.map((row) => row.id);
-  const photos = photosFor(ids);
-  const dates = datesFor(ids);
+  const [photos, dates] = await Promise.all([photosFor(ids), datesFor(ids)]);
   return rows.map((row) => ({
     id: row.id,
     slug: tourSlug(row.id, row.title),
@@ -81,8 +80,8 @@ function hydrate(rows: TourRow[]): Tour[] {
 }
 
 /** Tours visitors can see. Featured first, then those leaving soonest. */
-export function publicTours(options: { featuredOnly?: boolean } = {}): Tour[] {
-  const rows = db()
+export async function publicTours(options: { featuredOnly?: boolean } = {}): Promise<Tour[]> {
+  const rows = await db()
     .prepare(
       `SELECT t.* FROM tours t
        WHERE t.deleted_at IS NULL AND t.is_published = 1 ${options.featuredOnly ? 'AND t.is_featured = 1' : ''}
@@ -90,29 +89,30 @@ export function publicTours(options: { featuredOnly?: boolean } = {}): Tour[] {
          COALESCE((SELECT MIN(start_date) FROM tour_dates d WHERE d.tour_id = t.id AND d.start_date >= ?), '9999') ASC,
          t.updated_at DESC`,
     )
-    .all(todayIso()) as TourRow[];
+    .all<TourRow>(todayIso());
   return hydrate(rows);
 }
 
-export function publicTour(id: number): Tour | null {
-  const row = db().prepare('SELECT * FROM tours WHERE id = ? AND deleted_at IS NULL AND is_published = 1').get(id) as TourRow | undefined;
-  return row ? hydrate([row])[0]! : null;
+export async function publicTour(id: number): Promise<Tour | null> {
+  const row = await db().prepare('SELECT * FROM tours WHERE id = ? AND deleted_at IS NULL AND is_published = 1').get<TourRow>(id);
+  return row ? (await hydrate([row]))[0]! : null;
 }
 
-export function adminTours(): { tours: Tour[]; deleted: Tour[] } {
-  purgeOldTrash();
-  const rows = db().prepare('SELECT * FROM tours ORDER BY updated_at DESC').all() as TourRow[];
-  const all = hydrate(rows);
+export async function adminTours(): Promise<{ tours: Tour[]; deleted: Tour[] }> {
+  await purgeOldTrash();
+  const rows = await db().prepare('SELECT * FROM tours ORDER BY updated_at DESC').all<TourRow>();
+  const all = await hydrate(rows);
   return { tours: all.filter((tour) => !tour.deletedAt), deleted: all.filter((tour) => tour.deletedAt) };
 }
 
-export function adminTour(id: number): Tour | null {
-  const row = db().prepare('SELECT * FROM tours WHERE id = ? AND deleted_at IS NULL').get(id) as TourRow | undefined;
-  return row ? hydrate([row])[0]! : null;
+export async function adminTour(id: number): Promise<Tour | null> {
+  if (!Number.isSafeInteger(id)) return null;
+  const row = await db().prepare('SELECT * FROM tours WHERE id = ? AND deleted_at IS NULL').get<TourRow>(id);
+  return row ? (await hydrate([row]))[0]! : null;
 }
 
-export function tourOptions(): { id: number; title: string }[] {
-  return db().prepare('SELECT id, title FROM tours WHERE deleted_at IS NULL ORDER BY title COLLATE NOCASE').all() as { id: number; title: string }[];
+export async function tourOptions(): Promise<{ id: number; title: string }[]> {
+  return db().prepare('SELECT id, title FROM tours WHERE deleted_at IS NULL ORDER BY title COLLATE NOCASE').all<{ id: number; title: string }>();
 }
 
 /* ---- Saving a tour ------------------------------------------------------ */
@@ -192,98 +192,100 @@ function parseTour(body: Record<string, unknown>): TourInput {
   };
 }
 
-export function saveTour(id: number | null, body: Record<string, unknown>): Tour {
+export async function saveTour(id: number | null, body: Record<string, unknown>): Promise<Tour> {
   const input = parseTour(body);
-  const conn = db();
-  const removedPhotoIds: string[] = [];
+  const removed: { id: string; base: string }[] = [];
 
-  const savedId = conn.transaction(() => {
+  const savedId = await db().transaction(async (tx) => {
     let tourId = id;
     if (tourId === null) {
-      const result = conn
+      const result = await tx
         .prepare(
           `INSERT INTO tours (title, destination, duration_days, price, summary, description, is_published, is_featured)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(input.title, input.destination, input.durationDays, input.price, input.summary, input.description, +input.isPublished, +input.isFeatured);
-      tourId = Number(result.lastInsertRowid);
+        .run(input.title, input.destination, input.durationDays, input.price, input.summary, input.description, input.isPublished, input.isFeatured);
+      tourId = result.lastInsertRowid;
     } else {
-      const result = conn
+      const result = await tx
         .prepare(
           `UPDATE tours SET title = ?, destination = ?, duration_days = ?, price = ?, summary = ?, description = ?,
              is_published = ?, is_featured = ?, updated_at = datetime('now')
            WHERE id = ? AND deleted_at IS NULL`,
         )
-        .run(input.title, input.destination, input.durationDays, input.price, input.summary, input.description, +input.isPublished, +input.isFeatured, tourId);
+        .run(input.title, input.destination, input.durationDays, input.price, input.summary, input.description, input.isPublished, input.isFeatured, tourId);
       if (result.changes === 0) throw notFound('tour');
     }
 
     // Photos: every id must be a fresh upload or already belong to this tour.
-    const known = new Map(
-      (
-        conn
-          .prepare(`SELECT id, tour_id FROM photos WHERE id IN (${input.photos.map(() => '?').join(',') || "''"})`)
-          .all(...input.photos.map((photo) => photo.id)) as { id: string; tour_id: number | null }[]
-      ).map((row) => [row.id, row.tour_id]),
-    );
+    const knownRows = input.photos.length
+      ? await tx
+          .prepare(`SELECT id, tour_id FROM photos WHERE id IN (${input.photos.map(() => '?').join(',')})`)
+          .all<{ id: string; tour_id: number | null }>(...input.photos.map((photo) => photo.id))
+      : [];
+    const known = new Map(knownRows.map((row) => [row.id, row.tour_id]));
     for (const photo of input.photos) {
       if (!known.has(photo.id)) throw new ApiError(422, 'One of the photos did not finish uploading. Please remove it and upload it again.', { photos: 'A photo is missing. Remove it and upload it again.' });
       const owner = known.get(photo.id);
       if (owner !== null && owner !== tourId) throw new ApiError(422, 'One of the photos belongs to another tour. Please upload it again.', { photos: 'A photo belongs to another tour.' });
     }
     const keep = new Set(input.photos.map((photo) => photo.id));
-    for (const row of conn.prepare('SELECT id FROM photos WHERE tour_id = ?').all(tourId) as { id: string }[]) {
-      if (!keep.has(row.id)) removedPhotoIds.push(row.id);
+    for (const row of await tx.prepare('SELECT id, base FROM photos WHERE tour_id = ?').all<{ id: string; base: string }>(tourId)) {
+      if (!keep.has(row.id)) removed.push(row);
     }
-    if (removedPhotoIds.length) conn.prepare(`DELETE FROM photos WHERE id IN (${removedPhotoIds.map(() => '?').join(',')})`).run(...removedPhotoIds);
-    const place = conn.prepare('UPDATE photos SET tour_id = ?, position = ?, alt = ? WHERE id = ?');
-    input.photos.forEach((photo, index) => place.run(tourId, index, photo.alt, photo.id));
+    if (removed.length) await tx.prepare(`DELETE FROM photos WHERE id IN (${removed.map(() => '?').join(',')})`).run(...removed.map((photo) => photo.id));
+    for (const [index, photo] of input.photos.entries()) {
+      await tx.prepare('UPDATE photos SET tour_id = ?, position = ?, alt = ? WHERE id = ?').run(tourId, index, photo.alt, photo.id);
+    }
 
-    conn.prepare('DELETE FROM tour_dates WHERE tour_id = ?').run(tourId);
-    const addDate = conn.prepare('INSERT INTO tour_dates (tour_id, start_date) VALUES (?, ?)');
-    for (const date of input.dates) addDate.run(tourId, date);
+    await tx.prepare('DELETE FROM tour_dates WHERE tour_id = ?').run(tourId);
+    for (const date of input.dates) await tx.prepare('INSERT INTO tour_dates (tour_id, start_date) VALUES (?, ?)').run(tourId, date);
     return tourId;
-  })();
+  });
 
-  deletePhotoFiles(removedPhotoIds);
-  return adminTour(savedId)!;
+  await deletePhotoFiles(removed);
+  return (await adminTour(savedId))!;
 }
 
-export function setTourDeleted(id: number, deleted: boolean) {
-  const result = db()
+export async function setTourDeleted(id: number, deleted: boolean) {
+  const result = await db()
     .prepare(`UPDATE tours SET deleted_at = ${deleted ? "datetime('now')" : 'NULL'}, updated_at = datetime('now') WHERE id = ? AND deleted_at IS ${deleted ? 'NULL' : 'NOT NULL'}`)
     .run(id);
   if (result.changes === 0) throw notFound('tour');
 }
 
-export function setTourFlags(id: number, flags: { isPublished?: boolean; isFeatured?: boolean }) {
+export async function setTourFlags(id: number, flags: { isPublished?: boolean; isFeatured?: boolean }) {
   const sets: string[] = [];
   const values: number[] = [];
   if (typeof flags.isPublished === 'boolean') (sets.push('is_published = ?'), values.push(+flags.isPublished));
   if (typeof flags.isFeatured === 'boolean') (sets.push('is_featured = ?'), values.push(+flags.isFeatured));
   if (!sets.length) throw new ApiError(400, 'Nothing to change.');
-  const result = db()
+  const result = await db()
     .prepare(`UPDATE tours SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ? AND deleted_at IS NULL`)
     .run(...values, id);
   if (result.changes === 0) throw notFound('tour');
 }
 
 /** Tours and offers stay restorable for 30 days after deletion, then go for good. */
-function purgeOldTrash() {
-  const conn = db();
+async function purgeOldTrash() {
   const cutoff = `-${TRASH_DAYS} days`;
-  const old = conn.prepare("SELECT id FROM tours WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)").all(cutoff) as { id: number }[];
+  const old = await db().prepare("SELECT id FROM tours WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)").all<{ id: number }>(cutoff);
   if (old.length) {
     const ids = old.map((row) => row.id);
-    const photoIds = (conn.prepare(`SELECT id FROM photos WHERE tour_id IN (${ids.map(() => '?').join(',')})`).all(...ids) as { id: string }[]).map((row) => row.id);
-    conn.transaction(() => {
-      if (photoIds.length) conn.prepare(`DELETE FROM photos WHERE id IN (${photoIds.map(() => '?').join(',')})`).run(...photoIds);
-      conn.prepare(`DELETE FROM tours WHERE id IN (${ids.map(() => '?').join(',')})`).run(...ids);
-    })();
-    deletePhotoFiles(photoIds);
+    const marks = ids.map(() => '?').join(',');
+    const photos = await db().prepare(`SELECT id, base FROM photos WHERE tour_id IN (${marks})`).all<{ id: string; base: string }>(...ids);
+    await db().transaction(async (tx) => {
+      // Done by hand rather than relying on foreign keys, which a remote database may not enforce.
+      await tx.prepare(`DELETE FROM photos WHERE tour_id IN (${marks})`).run(...ids);
+      await tx.prepare(`DELETE FROM tour_dates WHERE tour_id IN (${marks})`).run(...ids);
+      await tx.prepare(`UPDATE offers SET tour_id = NULL WHERE tour_id IN (${marks})`).run(...ids);
+      await tx.prepare(`UPDATE enquiries SET tour_id = NULL WHERE tour_id IN (${marks})`).run(...ids);
+      await tx.prepare(`DELETE FROM tours WHERE id IN (${marks})`).run(...ids);
+    });
+    await deletePhotoFiles(photos);
   }
-  conn.prepare("DELETE FROM offers WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)").run(cutoff);
-  conn.prepare("DELETE FROM enquiries WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)").run(cutoff);
+  await db().prepare("DELETE FROM offers WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)").run(cutoff);
+  await db().prepare("DELETE FROM enquiries WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)").run(cutoff);
 }
 
 /* ===========================================================================
@@ -313,10 +315,10 @@ export function offerStatus(validFrom: string, validUntil: string, today = today
   return 'active';
 }
 
-function hydrateOffers(rows: OfferRow[], forPublic: boolean): Offer[] {
+async function hydrateOffers(rows: OfferRow[], forPublic: boolean): Promise<Offer[]> {
   const today = todayIso();
   const tourIds = [...new Set(rows.map((row) => row.tour_id).filter((id): id is number => id !== null))];
-  const covers = photosFor(tourIds);
+  const covers = await photosFor(tourIds);
   return rows.map((row) => {
     // A linked tour that is deleted (or hidden, on the public site) is treated as no link.
     const tourVisible = row.tour_id !== null && row.tour_deleted === null && (!forPublic || row.tour_published === 1);
@@ -343,27 +345,28 @@ function hydrateOffers(rows: OfferRow[], forPublic: boolean): Offer[] {
 const OFFER_SELECT = `SELECT o.*, t.title AS tour_title, t.deleted_at AS tour_deleted, t.is_published AS tour_published
   FROM offers o LEFT JOIN tours t ON t.id = o.tour_id`;
 
-export function publicOffers(): Offer[] {
+export async function publicOffers(): Promise<Offer[]> {
   const today = todayIso();
-  const rows = db()
+  const rows = await db()
     .prepare(`${OFFER_SELECT} WHERE o.deleted_at IS NULL AND o.is_published = 1 AND o.valid_from <= ? AND o.valid_until >= ? ORDER BY o.valid_until ASC, o.id DESC`)
-    .all(today, today) as OfferRow[];
+    .all<OfferRow>(today, today);
   return hydrateOffers(rows, true);
 }
 
-export function adminOffers(): { offers: Offer[]; deleted: Offer[] } {
-  purgeOldTrash();
-  const rows = db().prepare(`${OFFER_SELECT} ORDER BY o.valid_until DESC, o.id DESC`).all() as OfferRow[];
-  const all = hydrateOffers(rows, false);
+export async function adminOffers(): Promise<{ offers: Offer[]; deleted: Offer[] }> {
+  await purgeOldTrash();
+  const rows = await db().prepare(`${OFFER_SELECT} ORDER BY o.valid_until DESC, o.id DESC`).all<OfferRow>();
+  const all = await hydrateOffers(rows, false);
   return { offers: all.filter((offer) => !offer.deletedAt), deleted: all.filter((offer) => offer.deletedAt) };
 }
 
-export function adminOffer(id: number): Offer | null {
-  const row = db().prepare(`${OFFER_SELECT} WHERE o.id = ? AND o.deleted_at IS NULL`).get(id) as OfferRow | undefined;
-  return row ? hydrateOffers([row], false)[0]! : null;
+export async function adminOffer(id: number): Promise<Offer | null> {
+  if (!Number.isSafeInteger(id)) return null;
+  const row = await db().prepare(`${OFFER_SELECT} WHERE o.id = ? AND o.deleted_at IS NULL`).get<OfferRow>(id);
+  return row ? (await hydrateOffers([row], false))[0]! : null;
 }
 
-export function saveOffer(id: number | null, body: Record<string, unknown>): Offer {
+export async function saveOffer(id: number | null, body: Record<string, unknown>): Promise<Offer> {
   const fields: Record<string, string> = {};
   const title = oneLine(body.title);
   const highlight = oneLine(body.highlight);
@@ -383,7 +386,7 @@ export function saveOffer(id: number | null, body: Record<string, unknown>): Off
   let tourId: number | null = null;
   if (body.tourId !== null && body.tourId !== undefined && body.tourId !== '') {
     tourId = Number(body.tourId);
-    const exists = Number.isInteger(tourId) && db().prepare('SELECT 1 FROM tours WHERE id = ? AND deleted_at IS NULL').get(tourId);
+    const exists = Number.isInteger(tourId) && (await db().prepare('SELECT 1 FROM tours WHERE id = ? AND deleted_at IS NULL').get(tourId));
     if (!exists) fields.tourId = 'That tour no longer exists. Please choose another, or "All tours".';
   }
   if (Object.keys(fields).length) throw invalid(fields);
@@ -392,26 +395,26 @@ export function saveOffer(id: number | null, body: Record<string, unknown>): Off
   const conn = db();
   let savedId = id;
   if (savedId === null) {
-    savedId = Number(
-      conn
+    savedId = (
+      await conn
         .prepare('INSERT INTO offers (title, highlight, details, terms, valid_from, valid_until, tour_id, is_published) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(title, highlight, details, terms, validFrom as string, validUntil as string, tourId, +isPublished).lastInsertRowid,
-    );
+        .run(title, highlight, details, terms, validFrom as string, validUntil as string, tourId, isPublished)
+    ).lastInsertRowid;
   } else {
-    const result = conn
+    const result = await conn
       .prepare(
         `UPDATE offers SET title = ?, highlight = ?, details = ?, terms = ?, valid_from = ?, valid_until = ?, tour_id = ?, is_published = ?,
            updated_at = datetime('now') WHERE id = ? AND deleted_at IS NULL`,
       )
-      .run(title, highlight, details, terms, validFrom as string, validUntil as string, tourId, +isPublished, savedId);
+      .run(title, highlight, details, terms, validFrom as string, validUntil as string, tourId, isPublished, savedId);
     if (result.changes === 0) throw notFound('offer');
   }
-  return adminOffer(savedId)!;
+  return (await adminOffer(savedId))!;
 }
 
-export function setOffersDeleted(ids: number[], deleted: boolean): number {
+export async function setOffersDeleted(ids: number[], deleted: boolean): Promise<number> {
   if (!ids.length) return 0;
-  const result = db()
+  const result = await db()
     .prepare(
       `UPDATE offers SET deleted_at = ${deleted ? "datetime('now')" : 'NULL'}, updated_at = datetime('now')
        WHERE id IN (${ids.map(() => '?').join(',')}) AND deleted_at IS ${deleted ? 'NULL' : 'NOT NULL'}`,
@@ -420,8 +423,8 @@ export function setOffersDeleted(ids: number[], deleted: boolean): number {
   return result.changes;
 }
 
-export function expiredOfferIds(): number[] {
-  return (db().prepare('SELECT id FROM offers WHERE deleted_at IS NULL AND valid_until < ?').all(todayIso()) as { id: number }[]).map((row) => row.id);
+export async function expiredOfferIds(): Promise<number[]> {
+  return (await db().prepare('SELECT id FROM offers WHERE deleted_at IS NULL AND valid_until < ?').all<{ id: number }>(todayIso())).map((row) => row.id);
 }
 
 /* ===========================================================================
@@ -456,15 +459,15 @@ const toEnquiry = (row: EnquiryRow): Enquiry => ({
   createdAt: row.created_at,
 });
 
-export function adminEnquiries(): Enquiry[] {
-  return (db().prepare('SELECT * FROM enquiries WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC').all() as EnquiryRow[]).map(toEnquiry);
+export async function adminEnquiries(): Promise<Enquiry[]> {
+  return (await db().prepare('SELECT * FROM enquiries WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC').all<EnquiryRow>()).map(toEnquiry);
 }
 
-export function newEnquiryCount(): number {
-  return (db().prepare("SELECT COUNT(*) AS n FROM enquiries WHERE deleted_at IS NULL AND status = 'new'").get() as { n: number }).n;
+export async function newEnquiryCount(): Promise<number> {
+  return (await db().prepare("SELECT COUNT(*) AS n FROM enquiries WHERE deleted_at IS NULL AND status = 'new'").get<{ n: number }>())?.n ?? 0;
 }
 
-export function createEnquiry(body: Record<string, unknown>): void {
+export async function createEnquiry(body: Record<string, unknown>): Promise<void> {
   const fields: Record<string, string> = {};
   const name = oneLine(body.name);
   const phone = oneLine(body.phone);
@@ -492,25 +495,26 @@ export function createEnquiry(body: Record<string, unknown>): void {
   let tourId: number | null = null;
   let tourTitle = '';
   if (body.tourId !== undefined && body.tourId !== null && body.tourId !== '') {
-    const tour = db().prepare('SELECT id, title FROM tours WHERE id = ? AND deleted_at IS NULL AND is_published = 1').get(Number(body.tourId)) as
-      | { id: number; title: string }
-      | undefined;
+    const tourNumber = Number(body.tourId);
+    const tour = Number.isSafeInteger(tourNumber)
+      ? await db().prepare('SELECT id, title FROM tours WHERE id = ? AND deleted_at IS NULL AND is_published = 1').get<{ id: number; title: string }>(tourNumber)
+      : undefined;
     if (tour) ({ id: tourId, title: tourTitle } = tour);
   }
   if (Object.keys(fields).length) throw invalid(fields);
 
-  db()
+  await db()
     .prepare('INSERT INTO enquiries (name, phone, email, tour_id, tour_title, travel_month, travellers, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(name, storedPhone, email, tourId, tourTitle, travelMonth, travellers, message);
 }
 
-export function setEnquiryStatus(id: number, status: 'new' | 'done') {
-  const result = db().prepare('UPDATE enquiries SET status = ? WHERE id = ? AND deleted_at IS NULL').run(status, id);
+export async function setEnquiryStatus(id: number, status: 'new' | 'done') {
+  const result = await db().prepare('UPDATE enquiries SET status = ? WHERE id = ? AND deleted_at IS NULL').run(status, id);
   if (result.changes === 0) throw notFound('enquiry');
 }
 
-export function setEnquiryDeleted(id: number, deleted: boolean) {
-  const result = db()
+export async function setEnquiryDeleted(id: number, deleted: boolean) {
+  const result = await db()
     .prepare(`UPDATE enquiries SET deleted_at = ${deleted ? "datetime('now')" : 'NULL'} WHERE id = ? AND deleted_at IS ${deleted ? 'NULL' : 'NOT NULL'}`)
     .run(id);
   if (result.changes === 0) throw notFound('enquiry');
@@ -520,14 +524,14 @@ export function setEnquiryDeleted(id: number, deleted: boolean) {
  * Site settings
  * ========================================================================= */
 
-export function siteSettings(): SiteSettings {
-  const rows = db().prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
+export async function siteSettings(): Promise<SiteSettings> {
+  const rows = await db().prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>();
   const settings: SiteSettings = { ...DEFAULT_SETTINGS };
   for (const row of rows) if ((SETTING_KEYS as readonly string[]).includes(row.key)) settings[row.key as keyof SiteSettings] = row.value;
   return settings;
 }
 
-export function saveSettings(body: Record<string, unknown>): SiteSettings {
+export async function saveSettings(body: Record<string, unknown>): Promise<SiteSettings> {
   const fields: Record<string, string> = {};
   const next = {} as SiteSettings;
   for (const key of SETTING_KEYS) {
@@ -543,9 +547,10 @@ export function saveSettings(body: Record<string, unknown>): SiteSettings {
     if (next[key] && (digits.length < 10 || digits.length > 15)) fields[key] = 'Please check the number. It should have 10 digits, plus the country code.';
   }
   if (Object.keys(fields).length) throw invalid(fields);
-  const upsert = db().prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
-  db().transaction(() => {
-    for (const key of SETTING_KEYS) upsert.run(key, next[key]);
-  })();
+  await db().transaction(async (tx) => {
+    for (const key of SETTING_KEYS) {
+      await tx.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, next[key]);
+    }
+  });
   return siteSettings();
 }

@@ -1,6 +1,7 @@
 /** Shapes shared by the server, the public pages and the control panel. */
 
-export type Photo = { id: string; width: number; height: number; alt: string };
+/** `base` is the cloud address prefix of the photo's files, or '' when they are served from /media. */
+export type Photo = { id: string; width: number; height: number; alt: string; base: string };
 
 export type Tour = {
   id: number;

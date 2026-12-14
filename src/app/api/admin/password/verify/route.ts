@@ -6,12 +6,12 @@ import { checkCurrentPassword } from '@/lib/team';
 export const POST = adminRoute(async (request, { user }) => {
   const body = await readJson(request);
   const ip = await clientIp();
-  const minutes = loginLockedFor(user.email, ip);
+  const minutes = await loginLockedFor(user.email, ip);
   if (minutes > 0) throw new ApiError(429, `Too many wrong passwords. For safety, please wait ${minutes} minute${minutes === 1 ? '' : 's'}, or use "Forgot your password?".`);
-  if (!checkCurrentPassword(user.id, body.current)) {
-    recordLoginFailure(user.email, ip);
+  if (!await checkCurrentPassword(user.id, body.current)) {
+    await recordLoginFailure(user.email, ip);
     throw invalid({ current: 'That is not your current password.' });
   }
-  clearLoginFailures(user.email);
+  await clearLoginFailures(user.email);
   return { ok: true };
 });

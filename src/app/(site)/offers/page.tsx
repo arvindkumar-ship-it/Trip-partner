@@ -6,8 +6,8 @@ import { todayIso } from '@/lib/dates';
 
 export const metadata: Metadata = { title: 'Current offers', description: 'Offers running now on our tours, with the dates they are valid.' };
 
-export default function OffersPage() {
-  const offers = publicOffers();
+export default async function OffersPage() {
+  const offers = await publicOffers();
   const today = todayIso();
   return (
     <div className="page">

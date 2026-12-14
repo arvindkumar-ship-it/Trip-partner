@@ -1,78 +1,100 @@
-import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
+import { createClient, type Client, type InValue, type ResultSet, type Transaction } from '@libsql/client';
 
 /**
- * A thin layer over Node's built-in SQLite driver (node:sqlite), so the app
- * needs no native package to compile on install, on Windows, macOS or Linux.
+ * A small layer over libSQL, the SQLite-compatible client used by Turso.
+ *
+ * - In production it talks to a Turso database over HTTPS, so the website can
+ *   run on Vercel, where the server has no permanent disk.
+ * - On a laptop it uses an ordinary SQLite file, so nothing has to be set up
+ *   for local development.
+ *
  * Rows come back as plain objects, ready to hand to React.
  */
 
-type Param = SQLInputValue | boolean;
+type Param = InValue | boolean | undefined;
+type Executor = Client | Transaction;
 
-const plain = <T>(row: unknown): T => (row && typeof row === 'object' ? ({ ...(row as object) } as T) : (row as T));
-const clean = (params: Param[]) => params.map((value) => (typeof value === 'boolean' ? Number(value) : value)) as SQLInputValue[];
+const clean = (params: Param[]): InValue[] => params.map((value) => (typeof value === 'boolean' ? Number(value) : value === undefined ? null : value));
+
+function rows<T>(result: ResultSet): T[] {
+  return result.rows.map((row) => {
+    const object: Record<string, unknown> = {};
+    result.columns.forEach((column, index) => {
+      const value = row[index];
+      object[column] = typeof value === 'bigint' ? Number(value) : value;
+    });
+    return object as T;
+  });
+}
 
 export class Statement {
-  constructor(private readonly statement: StatementSync) {}
+  constructor(
+    private readonly database: Database,
+    private readonly sql: string,
+  ) {}
 
-  get<T = unknown>(...params: Param[]): T | undefined {
-    const row = this.statement.get(...clean(params));
-    return row === undefined ? undefined : plain<T>(row);
+  async get<T = unknown>(...params: Param[]): Promise<T | undefined> {
+    return rows<T>(await this.database.execute(this.sql, clean(params)))[0];
   }
 
-  all<T = unknown>(...params: Param[]): T[] {
-    return this.statement.all(...clean(params)).map((row) => plain<T>(row));
+  async all<T = unknown>(...params: Param[]): Promise<T[]> {
+    return rows<T>(await this.database.execute(this.sql, clean(params)));
   }
 
-  run(...params: Param[]): { changes: number; lastInsertRowid: number } {
-    const result = this.statement.run(...clean(params));
-    return { changes: Number(result.changes), lastInsertRowid: Number(result.lastInsertRowid) };
+  async run(...params: Param[]): Promise<{ changes: number; lastInsertRowid: number }> {
+    const result = await this.database.execute(this.sql, clean(params));
+    return { changes: result.rowsAffected, lastInsertRowid: Number(result.lastInsertRowid ?? 0) };
   }
 }
 
 export class Database {
-  private readonly raw: DatabaseSync;
-  private readonly cache = new Map<string, Statement>();
-  private depth = 0;
+  /**
+   * @param executor the connection, or an open transaction
+   * @param ready    finished once migrations and first-run setup are done; every query waits for it
+   */
+  constructor(
+    private readonly executor: Executor,
+    private readonly ready: Promise<void> | null = null,
+    private readonly inTransaction = false,
+  ) {}
 
-  constructor(path: string) {
-    this.raw = new DatabaseSync(path);
+  static open(url: string, authToken?: string): Client {
+    return createClient({ url, authToken, intMode: 'number' });
   }
 
-  exec(sql: string) {
-    this.raw.exec(sql);
+  async execute(sql: string, args: InValue[] = []): Promise<ResultSet> {
+    if (this.ready) await this.ready;
+    return this.executor.execute({ sql, args });
+  }
+
+  /** Runs several statements separated by semicolons (no parameters). */
+  async exec(sql: string): Promise<void> {
+    if (this.ready) await this.ready;
+    await this.executor.executeMultiple(sql);
   }
 
   prepare(sql: string): Statement {
-    let statement = this.cache.get(sql);
-    if (!statement) {
-      statement = new Statement(this.raw.prepare(sql));
-      this.cache.set(sql, statement);
+    return new Statement(this, sql);
+  }
+
+  /**
+   * Runs `work` in one write transaction: everything is saved together, or
+   * nothing is. Queries inside must use the `tx` it is given.
+   */
+  async transaction<T>(work: (tx: Database) => Promise<T>): Promise<T> {
+    if (this.inTransaction) return work(this);
+    if (this.ready) await this.ready;
+    const client = this.executor as Client;
+    const tx = await client.transaction('write');
+    try {
+      const result = await work(new Database(tx, null, true));
+      await tx.commit();
+      return result;
+    } catch (error) {
+      await tx.rollback().catch(() => undefined);
+      throw error;
+    } finally {
+      tx.close();
     }
-    return statement;
-  }
-
-  /** PRAGMA helper: returns the first column of the first row. */
-  pragma(text: string): unknown {
-    const row = this.raw.prepare(`PRAGMA ${text}`).get() as Record<string, unknown> | undefined;
-    return row ? Object.values(row)[0] : undefined;
-  }
-
-  /** Wraps `work` in a transaction; nested calls become savepoints. Call the result to run it. */
-  transaction<T>(work: () => T): () => T {
-    return () => {
-      const savepoint = `sp${this.depth}`;
-      this.raw.exec(this.depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${savepoint}`);
-      this.depth++;
-      try {
-        const result = work();
-        this.depth--;
-        this.raw.exec(this.depth === 0 ? 'COMMIT' : `RELEASE ${savepoint}`);
-        return result;
-      } catch (error) {
-        this.depth--;
-        this.raw.exec(this.depth === 0 ? 'ROLLBACK' : `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`);
-        throw error;
-      }
-    };
   }
 }

@@ -10,11 +10,11 @@ export const dynamic = 'force-dynamic';
 export const metadata: Metadata = { title: 'Page not found', robots: { index: false } };
 
 /** Any address that matches nothing: shown with the normal header and footer. */
-export default function NotFound() {
-  const settings = siteSettings();
+export default async function NotFound() {
+  const settings = await siteSettings();
   return (
     <>
-      <SiteHeader companyName={settings.company_name} phone={settings.phone} offerCount={publicOffers().length} />
+      <SiteHeader companyName={settings.company_name} phone={settings.phone} offerCount={(await publicOffers()).length} />
       <main id="main" className="site-main">
         <NotFoundContent />
       </main>

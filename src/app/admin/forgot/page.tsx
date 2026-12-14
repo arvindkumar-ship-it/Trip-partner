@@ -6,8 +6,8 @@ import { siteSettings } from '@/lib/content';
 
 export const metadata: Metadata = { title: 'Forgot password' };
 
-export default function ForgotPage() {
-  const settings = siteSettings();
+export default async function ForgotPage() {
+  const settings = await siteSettings();
   return (
     <main className="login">
       <div className="login__card">

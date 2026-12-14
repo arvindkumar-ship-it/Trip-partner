@@ -16,11 +16,11 @@ function departures(tours: Tour[], today: string, limit: number) {
     .slice(0, limit);
 }
 
-export default function HomePage() {
-  const settings = siteSettings();
+export default async function HomePage() {
+  const settings = await siteSettings();
   const today = todayIso();
-  const tours = publicTours();
-  const offers = publicOffers();
+  const tours = await publicTours();
+  const offers = await publicOffers();
   const featured = tours.filter((tour) => tour.isFeatured);
   const shown = (featured.length ? featured : tours).slice(0, 6);
   const heroTour = shown.find((tour) => tour.photos.length) ?? tours.find((tour) => tour.photos.length);
