@@ -12,10 +12,19 @@
   position: sticky;
   top: 0;
   z-index: 40;
+  border-bottom: 1px solid var(--line);
+}
+
+/* The blur lives on a layer behind the header. A backdrop-filter on the header
+ * itself would trap the fixed mobile menu inside the header's 61px box. */
+.site-header::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
   background: rgb(247 245 241 / 0.94);
   backdrop-filter: saturate(1.4) blur(10px);
   -webkit-backdrop-filter: saturate(1.4) blur(10px);
-  border-bottom: 1px solid var(--line);
 }
 
 .site-header__inner {
