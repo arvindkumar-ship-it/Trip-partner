@@ -98,7 +98,7 @@ export function PhoneField({
           maxLength={country.max}
           onChange={(event) => onChange(event.target.value.replace(/\D/g, '').slice(0, country.max))}
           onPaste={(event) => {
-            // A pasted "+91 98765 43210" or "098765 43210" keeps only the national number.
+            // A pasted "+91 8116370875" or "08116370875" keeps only the national number.
             const pasted = event.clipboardData.getData('text').replace(/\D/g, '');
             if (pasted.length > country.max) {
               event.preventDefault();

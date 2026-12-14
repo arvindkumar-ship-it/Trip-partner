@@ -1,5 +1,5 @@
 import 'server-only';
-import { unlink, writeFile } from 'node:fs/promises';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { del, put } from '@vercel/blob';
 import { UPLOAD_DIR } from './db';
@@ -10,6 +10,9 @@ import { UPLOAD_DIR } from './db';
  * - Otherwise: DATA_DIR/uploads on this server's disk, served by /media/[file].
  */
 export const USES_BLOB = !!process.env.BLOB_READ_WRITE_TOKEN;
+
+/** On Vercel the server's own disk is read-only, so photos need Blob storage. */
+export const STORAGE_MISSING = !!process.env.VERCEL && !USES_BLOB;
 
 /** Saves one file. Returns the public URL (Vercel Blob) or '' (served from /media). */
 export async function saveFile(name: string, data: Buffer): Promise<string> {
@@ -23,6 +26,8 @@ export async function saveFile(name: string, data: Buffer): Promise<string> {
     });
     return blob.url;
   }
+  if (STORAGE_MISSING) throw new Error('Photo storage is not connected: add a Vercel Blob store to this project and redeploy.');
+  await mkdir(UPLOAD_DIR, { recursive: true });
   await writeFile(join(UPLOAD_DIR, name), data);
   return '';
 }

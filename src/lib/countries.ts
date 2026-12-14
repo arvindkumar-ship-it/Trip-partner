@@ -43,7 +43,7 @@ export function phoneProblem(country: Country, national: string): string | null 
   return null;
 }
 
-/** "+91 98765 43210" style, the way the team sees it in Enquiries. */
+/** "+91 8116370875" style, the way the team sees it in Enquiries. */
 export function formatPhone(country: Country, national: string): string {
   const digits = national.replace(/\D/g, '');
   const grouped = country.iso === 'IN' && digits.length === 10 ? `${digits.slice(0, 5)} ${digits.slice(5)}` : digits;

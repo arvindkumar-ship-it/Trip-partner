@@ -7,8 +7,8 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   tagline: 'Small-group tours across India, planned by people who have walked every route.',
   intro:
     'We are a small team of travellers. Every tour on this site is one we have taken ourselves, more than once, before we ever offered it to you. We keep groups small, stay in places run by local families where we can, and plan each day so there is time to actually see where you are.',
-  phone: '+91 98765 43210',
-  whatsapp: '+91 98765 43210',
+  phone: '+91 8116370875',
+  whatsapp: '+91 8116370875',
   email: 'hello@example.com',
   address: 'Office address, City, State 000000',
   office_hours: 'Mon – Sat, 10 am – 7 pm',

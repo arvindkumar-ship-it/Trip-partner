@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import sharp from 'sharp';
 import { ApiError } from './api';
 import { db } from './db';
-import { removeFiles, saveFile } from './storage';
+import { removeFiles, saveFile, STORAGE_MISSING } from './storage';
 import { MAX_UPLOAD_MB, PHOTO_WIDTHS, type Photo } from './types';
 
 sharp.cache(false);
@@ -49,7 +49,10 @@ export async function storeUpload(file: File): Promise<Photo> {
     base = urls[0] ? urls[0].replace(/-\d+\.webp$/, '') : '';
   } catch (error) {
     await deletePhotoFiles([{ id, base }]);
-    console.error(error);
+    console.error('[photos] Saving failed:', error);
+    if (STORAGE_MISSING) {
+      throw new ApiError(503, 'Photo storage is not set up on this website yet, so photos cannot be saved. The site administrator needs to connect Vercel Blob storage.');
+    }
     throw new ApiError(500, 'The photo could not be saved just now. Please press Retry in a moment.');
   }
 
